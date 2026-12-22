@@ -25,41 +25,34 @@ document.addEventListener("scroll", () => {
 });
 
 function collectAndSend() {
-  console.log("Sending to backend:", payload);
-  const now = Date.now();
-  const dy = Math.abs(window.scrollY - lastScrollY);
-  const scrollSpeed = dy; // pixels per interval (3 seconds)
-  lastScrollY = window.scrollY;
+  // Background tabs would each report a made-up "idle" reading and steal the tab-switch count.
+  if (document.visibilityState !== "visible") return;
 
+  const now = Date.now();
+  const scrollSpeed = Math.abs(window.scrollY - lastScrollY); // pixels per interval (3 seconds)
+  lastScrollY = window.scrollY;
   const idleTime = now - lastActivityTime;
 
   chrome.runtime.sendMessage({ type: "getTabSwitches" }, (response) => {
-    const tabSwitches = response?.tab_switches ?? 0;
+    if (chrome.runtime.lastError) return; // extension reloaded; this tab's script is stale
 
     const payload = {
-      tab_switches: tabSwitches,
+      tab_switches: response?.tab_switches ?? 0,
       scroll_speed: scrollSpeed,
       mouse_distance: mouseDistance,
       idle_time: idleTime,
-      url: window.location.href
+      // Only the site's origin leaves the page, never the path or query string.
+      url: window.location.origin
     };
-
     mouseDistance = 0;
 
-    fetch("http://127.0.0.1:8000/collect", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        const score = data.distraction_probability;
-        if (score >= 70) {
-          console.log("⚠️ High distraction probability:", score + "%");
-          showWarningOverlay(score);
-        }
-      })
-      .catch((err) => console.error("PEWS error:", err));
+    // The service worker makes the request: a content script's fetch carries the page's origin,
+    // which the backend's CORS rule (extension + localhost only) correctly refuses.
+    chrome.runtime.sendMessage({ type: "collect", payload }, (result) => {
+      if (chrome.runtime.lastError || !result || result.error) return;
+      const score = result.distraction_probability;
+      if (score >= 70) showWarningOverlay(score);
+    });
   });
 }
 

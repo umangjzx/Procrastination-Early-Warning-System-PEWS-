@@ -1,5 +1,6 @@
 __pycache__/
 behavior.db
 model.pth
+model.json
 .env
 .venv/

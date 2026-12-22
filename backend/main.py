@@ -5,9 +5,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import sqlite3
 import threading
+from collections import deque
+
 import uvicorn
-from model import predict_distraction
-from urllib.parse import urlparse
+
+from features import SEQ_LEN, build_features, categorize_url
+from model import model_kind, predict_distraction
 
 DB_PATH = os.environ.get("PEWS_DB", "behavior.db")
 
@@ -23,6 +26,7 @@ app.add_middleware(
 
 conn = sqlite3.connect(DB_PATH, check_same_thread=False)
 cursor = conn.cursor()
+WINDOW: deque = deque(maxlen=SEQ_LEN)  # recent events of the single local user
 DB_LOCK = threading.Lock()  # FastAPI runs sync endpoints in a thread pool; serialize use of the shared connection
 
 # Create the tables if db_init.py was never run, so the first request does not fail.
@@ -51,18 +55,6 @@ class Interaction(BaseModel):
     url: str
 
 
-def categorize_url(url: str) -> str:
-    domain = urlparse(url).netloc.lower()
-    productive_keywords = [
-        "docs", "wikipedia", "github", "stackoverflow", "notion", "kaggle",
-        "research", "medium.com", "arxiv", "coursera", "udemy"
-    ]
-    for k in productive_keywords:
-        if k in url.lower():
-            return "productive"
-    return "unproductive"
-
-
 @app.post("/collect")
 def collect(data: Interaction):
     url_category = categorize_url(data.url)
@@ -74,26 +66,25 @@ def collect(data: Interaction):
         """, (data.tab_switches, data.scroll_speed, data.idle_time, data.mouse_distance, url_category))
         conn.commit()
 
-    # simple scaling
-    features = [
-        float(data.tab_switches),
-        float(data.scroll_speed) / 5000.0,
-        float(data.mouse_distance) / 50000.0,
-        float(data.idle_time) / 10000.0,
-    ]
+    # The model reads the last SEQ_LEN events, so it can tell a sustained slide from one noisy reading.
+    features = build_features(data.tab_switches, data.scroll_speed, data.mouse_distance, data.idle_time, url_category)
+    with DB_LOCK:
+        WINDOW.append(features)
+        window = list(WINDOW)
 
-    score = predict_distraction(features)
+    score = predict_distraction(window)
 
     with DB_LOCK:
         cursor.execute("INSERT INTO predictions (score) VALUES (?)", (score,))
         conn.commit()
 
-    return {"distraction_probability": score}
+    # "model" says whether the score is a trained LSTM or the plain rule used when no verified model exists.
+    return {"distraction_probability": score, "model": model_kind()}
 
 
 @app.get("/")
 def root():
-    return {"status": "PEWS backend running"}
+    return {"status": "PEWS backend running", "model": model_kind()}
 
 
 if __name__ == "__main__":
