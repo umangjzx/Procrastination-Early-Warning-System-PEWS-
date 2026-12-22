@@ -87,7 +87,7 @@ The popup shows whether the backend is reachable.
 
 ```bash
 cd backend && pip install -r requirements-dev.txt && pytest      # API, features, model loading, fallback
-node --test extension/tests/                                      # extension scripts against a fake browser
+node --test "extension/tests/*.test.mjs"                                      # extension scripts against a fake browser
 ```
 
 Not covered: running inside real Chrome, and any evaluation on real human data.
