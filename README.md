@@ -42,6 +42,62 @@ No external APIs. No cloud. Fully inspectable.
 
 ---
 
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph ext["Chrome extension (extension/)"]
+        Content["content.js<br/>mouse, scroll, idle every 3s"]
+        BG["background.js<br/>service worker, counts tab switches"]
+        Popup["popup.js<br/>backend status check"]
+    end
+    subgraph api["FastAPI backend (backend/)"]
+        Main["main.py<br/>POST /collect, GET /"]
+        Feat["features.py<br/>categorize_url, build_features"]
+        Model["model.py<br/>LSTM or heuristic score"]
+    end
+    DB[("SQLite behavior.db<br/>interactions, predictions")]
+    Weights[("model.pth + model.json")]
+    Train["train_model.py + synth.py"]
+
+    Content -->|"getTabSwitches"| BG
+    Content -->|"collect payload"| BG
+    BG -->|"POST /collect"| Main
+    Popup -->|"GET /"| Main
+    Main --> Feat
+    Main -->|"last 5 readings"| Model
+    Main -->|"insert rows"| DB
+    Model -->|"loads if checksum matches"| Weights
+    Train -->|"writes"| Weights
+    Train -->|"reads labelled rows"| DB
+    Main -->|"distraction_probability"| BG
+    BG -->|"reply"| Content
+```
+
+```mermaid
+sequenceDiagram
+    participant C as "content.js"
+    participant B as "background.js"
+    participant A as "FastAPI /collect"
+    participant M as "model.py"
+    C->>B: "getTabSwitches"
+    B-->>C: "tab_switches"
+    C->>B: "collect payload (origin only)"
+    B->>A: "POST /collect"
+    A->>A: "store interaction row"
+    A->>M: "predict_distraction(last 5 readings)"
+    M-->>A: "score 0-100"
+    A->>A: "store prediction row"
+    A-->>B: "distraction_probability, model"
+    B-->>C: "result"
+    C->>C: "show overlay if score is 70 or more"
+```
+
+* **Extension**: `extension/content.js` (sampling and overlay), `extension/background.js` (tab-switch counter and the only code that calls the API), `extension/popup.js`
+* **API**: `backend/main.py` (CORS limited to the extension and localhost, SQLite writes, sliding window of 5 events)
+* **Features and scoring**: `backend/features.py`, `backend/model.py` (falls back to a rule when `model.pth` is missing or fails its checksum)
+* **Training**: `backend/train_model.py`, `backend/synth.py`; tables are created in `backend/main.py` and `backend/db_init.py`
+
 ## Run it
 
 ```bash
